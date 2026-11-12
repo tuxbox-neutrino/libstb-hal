@@ -124,6 +124,11 @@ static int32_t hlsEpochSet[IPTV_AV_CONTEXT_MAX_NUM] = {0, 0};
 /* strings a track gave up, kept until the next input is opened */
 static char **hlsRetired = NULL;
 static uint32_t hlsRetiredCount = 0;
+/* the stream that came up later and has a track all the same, -1 for none */
+static int32_t hlsLateAudioCtx = -1;
+static int32_t hlsLateAudioStream = -1;
+/* the last stream for which that did not work out */
+static AVStream *hlsLateAudioFailed = NULL;
 
 static int64_t latestPts = 0;
 
@@ -191,6 +196,7 @@ typedef struct HlsRoute_s
 	int64_t delta;      /* what the timeline adds to the times of the packet */
 } HlsRoute_t;
 
+static int32_t updateTracksLocked(Context_t *context, char *filename, int32_t initial);
 static int read_hls_playlist_info(const char *url, uint32_t timeout_ms, HlsPlaylistInfo_t *info);
 static int32_t container_ffmpeg_seek_bytes(off_t pos);
 static int32_t container_ffmpeg_seek(Context_t *context, int64_t sec, uint8_t absolute);
@@ -1457,6 +1463,53 @@ static void hlsHandOver(Context_t *context, Track_t *track, AVStream *stream, in
 	}
 }
 
+/* Set up an audio track and start the audio decoder for a stream that
+ * came up after the open. Only for an input that had no sound to begin
+ * with, as when it was opened inside a section without any: the output
+ * was started for video alone then. Called with the container mutex
+ * held. Returns the new track, NULL if there is none. */
+static Track_t *hlsStartLateAudio(Context_t *context, uint32_t cAVIdx, AVStream *stream)
+{
+	Track_t *track = NULL;
+
+	if ((uint32_t)stream->index < hlsInitialStreams[cAVIdx] || stream == hlsLateAudioFailed)
+	{
+		return NULL;
+	}
+
+	if (!context->manager->audio || !context->output || !context->output->audio)
+	{
+		return NULL;
+	}
+
+	/* stays set: every later refresh of the track list has to find the
+	 * stream again, or the track would count as gone */
+	hlsLateAudioCtx = (int32_t)cAVIdx;
+	hlsLateAudioStream = stream->index;
+	updateTracksLocked(context, context->playback->uri, 0);
+
+	context->manager->audio->Command(context, MANAGER_GET_TRACK, &track);
+	if (!track || track->stream != stream)
+	{
+		/* no encoding the output knows: do not try with every packet */
+		hlsLateAudioCtx = -1;
+		hlsLateAudioStream = -1;
+		hlsLateAudioFailed = stream;
+		return NULL;
+	}
+
+	/* what the start of the playback does for an input with sound */
+	context->output->audio->Command(context, OUTPUT_OPEN, "audio");
+	context->output->Command(context, OUTPUT_AVSYNC, NULL);
+	context->output->audio->Command(context, OUTPUT_PLAY, "audio");
+	if (context->playback->isPaused)
+	{
+		context->output->audio->Command(context, OUTPUT_PAUSE, "audio");
+	}
+
+	return track;
+}
+
 /* Decide what happens to a packet of an HLS input. Called with the
  * container mutex held. */
 static void hlsRoutePacket(Context_t *context, HlsTimeline_t *timeline, uint32_t cAVIdx, AVPacket *packet, HlsRoute_t *route)
@@ -1515,6 +1568,11 @@ static void hlsRoutePacket(Context_t *context, HlsTimeline_t *timeline, uint32_t
 	if (manager)
 	{
 		manager->Command(context, MANAGER_GET_TRACK, &track);
+	}
+
+	if (!track && route->kind == HLS_TL_AUDIO)
+	{
+		track = hlsStartLateAudio(context, cAVIdx, stream);
 	}
 
 	if (!track || !track->stream)
@@ -1720,6 +1778,7 @@ static void FFMPEGThread(Context_t *context)
 	hlsActive = 0;
 	hlsEpochSet[0] = 0;
 	hlsEpochSet[1] = 0;
+	hlsLateAudioFailed = NULL;
 
 	uint32_t bufferSize = 0;
 	context->output->Command(context, OUTPUT_GET_BUFFER_SIZE, &bufferSize);
@@ -3541,9 +3600,7 @@ int32_t container_ffmpeg_init(Context_t *context, PlayFiles_t *playFilesNames)
 
 int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32_t initial)
 {
-	Track_t *currAudioTrack = NULL;
-	Track_t *currSubtitleTrack = NULL;
-	uint32_t addedVideoTracksCount = 0;
+	int32_t ret;
 
 	if (terminating)
 	{
@@ -3551,6 +3608,38 @@ int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32
 	}
 
 	getMutex(__FILE__, __FUNCTION__, __LINE__);
+	ret = updateTracksLocked(context, filename, initial);
+	releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+
+	return ret;
+}
+
+/* The managers copy their track lists for other threads. The play thread
+ * may add a track to a list or mark its tracks for a refresh; it does
+ * that with the container mutex held, so a list is copied with it held
+ * as well. */
+void container_ffmpeg_tracks_lock(void)
+{
+	getMutex(__FILE__, __FUNCTION__, __LINE__);
+}
+
+void container_ffmpeg_tracks_unlock(void)
+{
+	releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+}
+
+/* The track setup proper. Called with the container mutex held. */
+static int32_t updateTracksLocked(Context_t *context, char *filename, int32_t initial)
+{
+	Track_t *currAudioTrack = NULL;
+	Track_t *currSubtitleTrack = NULL;
+	uint32_t addedVideoTracksCount = 0;
+
+	if (initial)
+	{
+		hlsLateAudioCtx = -1;
+		hlsLateAudioStream = -1;
+	}
 
 	if (initial && context->manager->subtitle)
 	{
@@ -3698,12 +3787,15 @@ int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32
 			int32_t version = 0;
 			char *encoding = NULL;
 
-			if (!initial && n >= hlsInitialStreams[cAVIdx] && hlsByType)
+			if (!initial && n >= hlsInitialStreams[cAVIdx] && hlsByType &&
+				!((int32_t)cAVIdx == hlsLateAudioCtx && (int32_t)n == hlsLateAudioStream))
 			{
 				/* A stream that came up after the open carries a later section
 				 * of the same programme. The play thread hands the running
 				 * tracks over to it; as a track of its own it would only
-				 * double them, and its discard flag is the play thread's. */
+				 * double them, and its discard flag is the play thread's.
+				 * The exception is the stream the play thread got a track
+				 * for because the input had no sound until then. */
 				continue;
 			}
 
@@ -4304,8 +4396,6 @@ int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32
 			}
 		}
 	}
-
-	releaseMutex(__FILE__, __FUNCTION__, __LINE__);
 
 	return cERR_CONTAINER_FFMPEG_NO_ERROR;
 }
