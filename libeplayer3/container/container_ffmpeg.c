@@ -600,6 +600,18 @@ static int32_t isHlsInput(const AVFormatContext *ctx)
 	return (strstr(ctx->iformat->name, "hls") != NULL) || (strstr(ctx->iformat->name, "applehttp") != NULL);
 }
 
+static int32_t isDashInput(const AVFormatContext *ctx)
+{
+	if (!ctx || !ctx->iformat || !ctx->iformat->name)
+		return 0;
+	return strncmp(ctx->iformat->name, "dash", 4) == 0;
+}
+
+static int32_t isAdaptiveInput(const AVFormatContext *ctx)
+{
+	return isHlsInput(ctx) || isDashInput(ctx);
+}
+
 static int hls_ad_debug_enabled(void)
 {
 	static int initialized = 0;
@@ -2046,19 +2058,60 @@ static void FFMPEGThread(Context_t *context)
 /* Container part for ffmpeg    */
 /* **************************** */
 
+/* FFmpeg's own diagnostics (av_log) go to stderr by default, which is not visible
+ * on this platform. Route WARNING and above into the HAL log channel so demuxer /
+ * protocol failures (DASH manifest parse errors, http gzip/zlib warnings, ...) are
+ * diagnosable; INFO and below are filtered out as too noisy for a long-running player.
+ */
+static void ffmpeg_av_log_cb(void *avcl, int level, const char *fmt, va_list vl)
+{
+	char buf[512];
+	const char *line;
+	size_t len;
+
+	(void)avcl;
+	if (level >= AV_LOG_INFO)
+		return;
+	vsnprintf(buf, sizeof(buf), fmt, vl);
+	line = buf;
+	while (*line == ' ' || *line == '\t')
+		line++;
+	len = strlen(line);
+	while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+		len--;
+	if (len)
+		hal_info("[ffmpeg] %.*s\n", (int)len, line);
+}
+
 static int32_t terminating = 0;
+/* Log the abort trigger once per episode: FFmpeg polls this callback in tight
+ * loops, and a stale flag left over from an earlier stop would otherwise be
+ * invisible (the open just fails with AVERROR_EXIT). */
+static int32_t interruptAbortLogged = 0;
 static int32_t interrupt_cb(void *ctx)
 {
 	PlaybackHandler_t *p = (PlaybackHandler_t *)ctx;
 	if (p->abortRequested || PlaybackDieNow(0))
+	{
+		if (!interruptAbortLogged)
+		{
+			/* Note: ffmpeg_err() is compiled out via FFMPEG_SILENT — use the
+			 * level-gated ffmpeg_printf(), which reaches the HAL log. */
+			ffmpeg_printf(1, "interrupt_cb: abort active, open aborted (abortRequested=%u dieNow=%d)\n",
+			              p->abortRequested, (int32_t)PlaybackDieNow(0));
+			interruptAbortLogged = 1;
+		}
 		return 1;
+	}
+	interruptAbortLogged = 0;
 	if (p->openStartTimeUs > 0 && p->httpTimeout > 0)
 	{
 		int64_t elapsed_us = av_gettime() - p->openStartTimeUs;
 		if (elapsed_us > (int64_t)p->httpTimeout * 1000)
 		{
-			ffmpeg_err("interrupt_cb: open/probe timeout after %" PRId64 " ms (limit %u ms)\n",
-				elapsed_us / 1000, p->httpTimeout);
+			/* ffmpeg_err() is compiled out via FFMPEG_SILENT — keep this visible. */
+			ffmpeg_printf(2, "interrupt_cb: open/probe timeout after %" PRId64 " ms (limit %u ms)\n",
+			              elapsed_us / 1000, p->httpTimeout);
 			return 1;
 		}
 	}
@@ -2767,6 +2820,7 @@ int32_t container_ffmpeg_init(Context_t *context, PlayFiles_t *playFilesNames)
 	/* initialize ffmpeg */
 	wrapped_register_all();
 	avformat_network_init();
+	av_log_set_callback(ffmpeg_av_log_cb);
 
 #if FFMPEG_DEBUG_LEVEL >= 10
 	av_log_set_flags(AV_LOG_SKIP_REPEATED);
@@ -2982,6 +3036,23 @@ int32_t container_ffmpeg_update_tracks(Context_t *context, char *filename, int32
 			if (!stream->id)
 			{
 				stream->id = n;
+			}
+			else
+			{
+				/* Packets are routed to tracks by stream id. hls.c sets the id to the
+				 * playlist index, so audio and video of one muxed TS variant share it
+				 * and audio packets would be fed to the video track. Make it unique. */
+				uint32_t j;
+				for (j = 0; j < n; j++)
+				{
+					if (avContext->streams[j]->id == stream->id)
+					{
+						ffmpeg_printf(1, "stream %u: id %d already used by stream %u, using 0x%x\n",
+						              n, stream->id, j, 0x10000 + n);
+						stream->id = 0x10000 + n;
+						break;
+					}
+				}
 			}
 
 			/* some values in track are unset and therefor copyTrack segfaults.
@@ -3863,6 +3934,23 @@ static int32_t container_ffmpeg_switch_audio(Context_t *context, int32_t *arg __
 		}
 	}
 	releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+
+	/* HLS/DASH pick up the changed discard flags on the next read and fetch the
+	 * new rendition themselves; on a live (non-seekable) stream the seek only
+	 * stalls reading until the frontend restarts the stream, which then falls
+	 * back to the automatically chosen track. Seek only where it can work.
+	 * The new rendition starts at the download position, which is ahead of the
+	 * playback position by everything still buffered in the decoders, so drop
+	 * that buffer: playback jumps forward (closer to live) and the new audio is
+	 * heard at once instead of only when playback reaches its first packet. */
+	if (avContextTab[0] && (isAdaptiveInput(avContextTab[0]) ||
+	    !avContextTab[0]->pb || !(avContextTab[0]->pb->seekable & AVIO_SEEKABLE_NORMAL)))
+	{
+		ffmpeg_printf(1, "switch audio to track %d without seek (adaptive or live input), clearing output buffers\n", *arg);
+		if (context->output)
+			context->output->Command(context, OUTPUT_CLEAR, NULL);
+		return cERR_CONTAINER_FFMPEG_NO_ERROR;
+	}
 
 	/* Hellmaster1024: nothing to do here! */
 	int64_t sec = -3;
