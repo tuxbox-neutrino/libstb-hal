@@ -167,11 +167,11 @@ bool cPlayback::Start(char *filename, int vpid, int vtype, int apid, int ac3, in
 
 			val = extractParam(hdrs, "User-Agent=");
 			if (!val.empty()) {
-				headers += "User-Agent: " + val + "\n";
+				headers += "User-Agent: " + val + "\r\n";
 			}
 			val = extractParam(hdrs, "Referer=");
 			if (!val.empty()) {
-				headers += "Referer: " + val + "\n";
+				headers += "Referer: " + val + "\r\n";
 			}
 			if (!headers.empty()) {
 				file = file.substr(0, pos);
@@ -186,8 +186,10 @@ bool cPlayback::Start(char *filename, int vpid, int vtype, int apid, int ac3, in
 	}
 	else if (isHTTP)
 	{
+		/* remove headers of a previous stream; an empty string would make
+		 * FFmpeg warn "No trailing CRLF found in HTTP header" on every request */
 		const char hkey[] = "headers";
-		ffmpeg_av_dict_set(hkey, "", 0);
+		ffmpeg_av_dict_set(hkey, NULL, 0);
 	}
 
 	std::string szSecondFile;
@@ -651,6 +653,13 @@ void cPlayback::FindAllPids(uint16_t *apids, unsigned short *ac3flags, uint16_t 
 			free(TrackList);
 			*numpida = j;
 		}
+
+		/* the player picks the audio track itself (e.g. best rendition of an
+		 * adaptive stream): report that one via GetAPid() instead of 0 */
+		int playing_id = -1;
+		player->manager->audio->Command(player, MANAGER_GET, &playing_id);
+		if (playing_id >= 0)
+			mAudioStream = playing_id;
 	}
 }
 
