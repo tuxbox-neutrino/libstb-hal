@@ -90,6 +90,7 @@ Makefile
 common/Makefile
 libmipsbox/Makefile
 libarmbox/Makefile
+libcoolstream/Makefile
 libdvbci/Makefile
 libeplayer3/Makefile
 libgeneric-pc/Makefile
