@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "dvbci_mmi.h"
+#include "dvbci_parse.h"
 #include <ca_ci.h>
 
 eDVBCIMMISession::eDVBCIMMISession(eDVBCISlot *tslot)
@@ -62,31 +63,26 @@ int eDVBCIMMISession::receivedAPDU(const unsigned char *tag, const void *data, i
 			case 0x07: /* menu enq */
 			{
 				MMI_ENQUIRY_INFO *enquiry = (MMI_ENQUIRY_INFO *) malloc(sizeof(MMI_ENQUIRY_INFO));
-				memset(enquiry, 0, sizeof(MMI_ENQUIRY_INFO));
-				unsigned char *d = (unsigned char *)data;
-				unsigned char *max = ((unsigned char *)d) + len;
-
-				int textlen = len - 2;
-				if ((d + 2) > max)
+				if (!enquiry)
 					break;
 
-				int blind = *d++ & 1;
-				int alen = *d++;
-				printf("%d bytes text\n", textlen);
-				if ((d + textlen) > max)
+				if (!ciParseEnquiry((const unsigned char *)data, len, *enquiry))
+				{
+					printf("[CI MMI] PROTOCOL: enquiry of %d bytes is not complete\n", len);
+					free(enquiry);
 					break;
-
-				char str[textlen + 1];
-				memcpy(str, ((char *)d), textlen);
-				str[textlen] = '\0';
-				printf("enq-text: %s", str);
+				}
+				printf("%d bytes text\n", len - 2);
+				printf("enq-text: %s", enquiry->enquiryText);
 				enquiry->slot = slot->slot;
-				enquiry->blind = blind;
-				enquiry->answerlen = alen;
-				strcpy(enquiry->enquiryText, str);
 
 				/* Send a message to Neutrino cam_menu handler */
 				CA_MESSAGE *pMsg = (CA_MESSAGE *) malloc(sizeof(CA_MESSAGE));
+				if (!pMsg)
+				{
+					free(enquiry);
+					break;
+				}
 				memset(pMsg, 0, sizeof(CA_MESSAGE));
 
 				pMsg->MsgId = CA_MESSAGE_MSG_MMI_REQ_INPUT;
@@ -103,94 +99,37 @@ int eDVBCIMMISession::receivedAPDU(const unsigned char *tag, const void *data, i
 			case 0x0c: /* list last */
 			{
 				MMI_MENU_LIST_INFO *listInfo = (MMI_MENU_LIST_INFO *) malloc(sizeof(MMI_MENU_LIST_INFO));
-				memset(listInfo, 0, sizeof(MMI_MENU_LIST_INFO));
-
-				listInfo->slot = slot->slot;
-				listInfo->choice_nb = 0;
-
-				unsigned char *d = (unsigned char *)data;
-				unsigned char *max = ((unsigned char *)d) + len;
-				int pos = 0;
+				if (!listInfo)
+					break;
 
 				if (tag[2] == 0x09)
 					printf("menu_last\n");
 				else
 					printf("list_last\n");
 
-				if (d > max)
+				if (!ciParseMenuList((const unsigned char *)data, len, *listInfo))
+				{
+					printf("[CI MMI] PROTOCOL: screen without a choice counter\n");
+					free(listInfo);
 					break;
-
-				int n = *d++;
-
-				if (n == 0xFF)
-					n = 0;
-				else
-					n++;
-
-				for (int i = 0; i < (n + 3); ++i)
-				{
-					int textlen;
-					if ((d + 3) > max)
-						break;
-
-					//printf("text tag: %02x %02x %02x\n", d[0], d[1], d[2]);
-					d += 3;
-					d += eDVBCISession::parseLengthField(d, textlen);
-
-					printf("%d bytes text > ", textlen);
-					if ((d + textlen) > max)
-						break;
-
-					char str[textlen + 1];
-					memcpy(str, ((char *)d), textlen);
-					str[textlen] = '\0';
-
-					int type = pos++;
-
-					if (type == 0) /* title */
-						strcpy(listInfo->title, str);
-					else if (type == 1) /* subtitle */
-						strcpy(listInfo->subtitle, str);
-					else if (type == 2) /* bottom */
-						strcpy(listInfo->bottom, str);
-					else /* text */
-					{
-						strcpy(listInfo->choice_item[listInfo->choice_nb], str);
-						listInfo->choice_nb++;
-						printf("%d. ", listInfo->choice_nb);
-						//printf("%s\n", listInfo->choice_item[listInfo->choice_nb - 1]);
-					}
-					while (textlen--)
-						printf("%c", *d++);
-					printf("\n");
 				}
+				listInfo->slot = slot->slot;
 
-				if (tag[2] == 0x09)
+				/* Send a message to Neutrino cam_menu handler */
+				CA_MESSAGE *pMsg = (CA_MESSAGE *) malloc(sizeof(CA_MESSAGE));
+				if (!pMsg)
 				{
-					/* Send a message to Neutrino cam_menu handler */
-					CA_MESSAGE *pMsg = (CA_MESSAGE *) malloc(sizeof(CA_MESSAGE));
-					memset(pMsg, 0, sizeof(CA_MESSAGE));
-
-					pMsg->MsgId = CA_MESSAGE_MSG_MMI_MENU;
-					pMsg->SlotType = CA_SLOT_TYPE_CI;
-					pMsg->Slot = slot->slot;
-					pMsg->Flags = CA_MESSAGE_HAS_PARAM1_DATA;
-					pMsg->Msg.Data[0] = (uint8_t *)listInfo;
-					cCA::GetInstance()->SendMessage(pMsg);
+					free(listInfo);
+					break;
 				}
-				else
-				{
-					/* Send a message to Neutrino cam_menu handler */
-					CA_MESSAGE *pMsg = (CA_MESSAGE *) malloc(sizeof(CA_MESSAGE));
-					memset(pMsg, 0, sizeof(CA_MESSAGE));
+				memset(pMsg, 0, sizeof(CA_MESSAGE));
 
-					pMsg->MsgId = CA_MESSAGE_MSG_MMI_LIST;
-					pMsg->SlotType = CA_SLOT_TYPE_CI;
-					pMsg->Slot = slot->slot;
-					pMsg->Flags = CA_MESSAGE_HAS_PARAM1_DATA;
-					pMsg->Msg.Data[0] = (uint8_t *)listInfo;
-					cCA::GetInstance()->SendMessage(pMsg);
-				}
+				pMsg->MsgId = (tag[2] == 0x09) ? CA_MESSAGE_MSG_MMI_MENU : CA_MESSAGE_MSG_MMI_LIST;
+				pMsg->SlotType = CA_SLOT_TYPE_CI;
+				pMsg->Slot = slot->slot;
+				pMsg->Flags = CA_MESSAGE_HAS_PARAM1_DATA;
+				pMsg->Msg.Data[0] = (uint8_t *)listInfo;
+				cCA::GetInstance()->SendMessage(pMsg);
 			}
 			break;
 			default:
