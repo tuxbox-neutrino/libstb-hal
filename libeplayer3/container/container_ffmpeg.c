@@ -2096,10 +2096,13 @@ static void ffmpeg_av_log_cb(void *avcl, int level, const char *fmt, va_list vl)
 }
 
 static int32_t terminating = 0;
-/* Log the abort trigger once per episode: FFmpeg polls this callback in tight
- * loops, and a stale flag left over from an earlier stop would otherwise be
- * invisible (the open just fails with AVERROR_EXIT). */
+/* Log the abort trigger and the timeout once per episode: FFmpeg polls this
+ * callback in tight loops, and a stale flag left over from an earlier stop
+ * would otherwise be invisible (the open just fails with AVERROR_EXIT).
+ * Through hal_info(), as ffmpeg_err() is compiled out via FFMPEG_SILENT and
+ * ffmpeg_printf() reaches the log only with HAL_DEBUG set for the player. */
 static int32_t interruptAbortLogged = 0;
+static int32_t interruptTimeoutLogged = 0;
 static int32_t interrupt_cb(void *ctx)
 {
 	PlaybackHandler_t *p = (PlaybackHandler_t *)ctx;
@@ -2107,10 +2110,8 @@ static int32_t interrupt_cb(void *ctx)
 	{
 		if (!interruptAbortLogged)
 		{
-			/* Note: ffmpeg_err() is compiled out via FFMPEG_SILENT — use the
-			 * level-gated ffmpeg_printf(), which reaches the HAL log. */
-			ffmpeg_printf(1, "interrupt_cb: abort active, open aborted (abortRequested=%u dieNow=%d)\n",
-			              p->abortRequested, (int32_t)PlaybackDieNow(0));
+			hal_info("[ffmpeg] interrupt_cb: abort active, open aborted (abortRequested=%u dieNow=%d)\n",
+			         p->abortRequested, (int32_t)PlaybackDieNow(0));
 			interruptAbortLogged = 1;
 		}
 		return 1;
@@ -2121,13 +2122,27 @@ static int32_t interrupt_cb(void *ctx)
 		int64_t elapsed_us = av_gettime() - p->openStartTimeUs;
 		if (elapsed_us > (int64_t)p->httpTimeout * 1000)
 		{
-			/* ffmpeg_err() is compiled out via FFMPEG_SILENT — keep this visible. */
-			ffmpeg_printf(2, "interrupt_cb: open/probe timeout after %" PRId64 " ms (limit %u ms)\n",
-			              elapsed_us / 1000, p->httpTimeout);
+			if (!interruptTimeoutLogged)
+			{
+				hal_info("[ffmpeg] interrupt_cb: open/probe timeout after %" PRId64 " ms (limit %u ms)\n",
+				         elapsed_us / 1000, p->httpTimeout);
+				interruptTimeoutLogged = 1;
+			}
 			return 1;
 		}
 	}
+	interruptTimeoutLogged = 0;
 	return 0;
+}
+
+/* The open and the probe this callback watches each start an episode of
+ * their own: a flag still set from an earlier one is logged again rather
+ * than taken as already reported. */
+static void interruptEpisodeStart(PlaybackHandler_t *p)
+{
+	interruptAbortLogged = 0;
+	interruptTimeoutLogged = 0;
+	p->openStartTimeUs = av_gettime();
 }
 
 #ifdef USE_CUSTOM_IO
@@ -2562,7 +2577,7 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
 
 	pavio_opts = &avio_opts;
 
-	context->playback->openStartTimeUs = av_gettime();
+	interruptEpisodeStart(context->playback);
 	if (avContextTab[AVIdx] != NULL && ((err = avformat_open_input(&avContextTab[AVIdx], filename, fmt, pavio_opts)) != 0))
 	{
 		if (rtmp_proto_impl == 0 && //err == AVERROR_UNKNOWN &&
@@ -2719,7 +2734,7 @@ int32_t container_ffmpeg_init_av_context(Context_t *context, char *filename, uin
 	if (!is_probable_live || !isHlsInput(avContextTab[AVIdx]))
 	{
 		ffmpeg_printf(1, "avformat_find_stream_info\n");
-		context->playback->openStartTimeUs = av_gettime();
+		interruptEpisodeStart(context->playback);
 		if (avformat_find_stream_info(avContextTab[AVIdx], NULL) < 0)
 		{
 			ffmpeg_err("Error avformat_find_stream_info\n");
