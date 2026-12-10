@@ -1667,3 +1667,8 @@ void cVideo::SetCECEventCallback(void (*callback)(int))
 {
 	hdmi_cec::getInstance()->SetEventCallback(callback);
 }
+
+bool cVideo::IsCECEventCurrent(int event)
+{
+	return hdmi_cec::getInstance()->EventCurrent(event);
+}
