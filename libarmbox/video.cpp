@@ -891,7 +891,15 @@ bool cVideo::ShowPicture(const char *fname)
 		unsigned char iframe[8192];
 		memset(iframe, 0xff, sizeof(iframe));
 		write_all(fd, iframe, 8192);
+		/* VIDEO_STOP freezes what the decoder shows by then. The E4HD 4K
+		 * Ultra and the identical Protek 4K take longer to put the picture
+		 * out, e.g. after a web TV channel in another format; stopped after
+		 * 150 ms, the plane stays black. */
+#if BOXMODEL_E4HDULTRA || BOXMODEL_PROTEK4K
+		usleep(500000);
+#else
 		usleep(150000);
+#endif
 		ioctl(fd, VIDEO_STOP, 0);
 		ioctl(fd, VIDEO_SELECT_SOURCE, VIDEO_SOURCE_DEMUX);
 		ret = true;
