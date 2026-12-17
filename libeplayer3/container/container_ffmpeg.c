@@ -5483,30 +5483,51 @@ static int32_t container_ffmpeg_switch_audio(Context_t *context, int32_t *arg __
 		}
 	}
 
-	/* HLS/DASH pick up the changed discard flags on the next read and fetch the
-	 * new rendition themselves; on a live (non-seekable) stream the seek only
-	 * stalls reading until the frontend restarts the stream, which then falls
-	 * back to the automatically chosen track. Seek only where it can work.
-	 * The new rendition starts at the download position, which is ahead of the
-	 * playback position by everything still buffered in the decoders, so drop
-	 * that buffer: playback jumps forward (closer to live) and the new audio is
-	 * heard at once instead of only when playback reaches its first packet.
+	/* HLS/DASH pick up the changed discard flags on the next read (the hls
+	 * demuxer of FFmpeg checks them on every read) and fetch the new rendition
+	 * themselves. It starts at the download position, which is ahead of the
+	 * playback position by everything still buffered in the decoders.
+	 * Live (or otherwise unseekable) input: a seek only stalls reading until the
+	 * frontend restarts the stream, so drop the buffer instead: playback jumps
+	 * forward (closer to live) and the new audio is heard at once.
+	 * Seekable input, VOD HLS/DASH included: seek back to the playback position.
+	 * The reader of a short or fast stream can be far ahead of playback or
+	 * already at its end, where a jump to the download position would skip the
+	 * film or end it.
+	 * HLS input past a discontinuity drops the buffer as well: the sections
+	 * are mapped onto one output timeline, which a seek in FFmpeg does not
+	 * know; it finds no packet at the target and playback stalls.
 	 * Decided before the mutex is released, as the end of playback closes the
 	 * context under it. */
-	int32_t noSeek = avContextTab[0] && (isAdaptiveInput(avContextTab[0]) ||
-	    !avContextTab[0]->pb || !(avContextTab[0]->pb->seekable & AVIO_SEEKABLE_NORMAL));
+	int32_t noSeek = 0;
+	int32_t adaptive = avContextTab[0] && isAdaptiveInput(avContextTab[0]);
+	if (avContextTab[0])
+	{
+		if (adaptive)
+			noSeek = hlsActive || avContextTab[0]->duration <= 0 || (avContextTab[0]->ctx_flags & AVFMTCTX_UNSEEKABLE);
+		else
+			noSeek = !avContextTab[0]->pb || !(avContextTab[0]->pb->seekable & AVIO_SEEKABLE_NORMAL);
+	}
 	releaseMutex(__FILE__, __FUNCTION__, __LINE__);
 
 	if (noSeek)
 	{
-		ffmpeg_printf(1, "switch audio to track %d without seek (adaptive or live input), clearing output buffers\n", *arg);
+		ffmpeg_printf(1, "switch audio to track %d without seek (live, unseekable or past a discontinuity), clearing output buffers\n", *arg);
 		if (context->output)
 			context->output->Command(context, OUTPUT_CLEAR, NULL);
 		return cERR_CONTAINER_FFMPEG_NO_ERROR;
 	}
 
 	/* Hellmaster1024: nothing to do here! */
-	int64_t sec = -3;
+	/* Step back 1 s on HLS/DASH, 3 s elsewhere. The hls demuxer of FFmpeg
+	 * resumes an audio rendition right at the target, and the video, with
+	 * any audio muxed into it, at the first keyframe at or after the target:
+	 * with keyframes far apart up to that far after it, in the last segment
+	 * possibly not at all. The dash demuxer resumes at the start of the
+	 * segment that holds the target. The short step keeps the audio heard
+	 * twice short. Other demuxers resume at the keyframe at or before the
+	 * target. */
+	int64_t sec = adaptive ? -1 : -3;
 	context->playback->Command(context, PLAYBACK_SEEK, (void *)&sec);
 	return cERR_CONTAINER_FFMPEG_NO_ERROR;
 }
