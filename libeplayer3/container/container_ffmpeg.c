@@ -4383,7 +4383,11 @@ static int32_t updateTracksLocked(Context_t *context, char *filename, int32_t in
 								const AVCodec *codec = avcodec_find_decoder(get_codecpar(stream)->codec_id);
 #endif
 
-								int errorCode = avcodec_open2(track.avCodecCtx, codec, NULL);
+								/* the stored context of a stream is opened once, later
+								 * track updates find it open */
+								int errorCode = codec ?
+										(avcodec_is_open(track.avCodecCtx) ? 0 : avcodec_open2(track.avCodecCtx, codec, NULL)) :
+										AVERROR_DECODER_NOT_FOUND;
 								if (codec != NULL && !errorCode)
 								{
 									ffmpeg_printf(10, "AVCODEC__INIT__SUCCESS\n");
