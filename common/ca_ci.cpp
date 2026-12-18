@@ -902,7 +902,8 @@ static std::string vtunerSource(int slot, int frontend)
 	if (!done)
 		return ret;
 
-	char name[16], buf[64], choices[256] = "";
+	/* room for "VTUNER" and any int */
+	char name[sizeof("VTUNER") + 11], buf[64], choices[256] = "";
 	snprintf(name, sizeof(name), "VTUNER%d", vtuner);
 	snprintf(buf, sizeof(buf), "/proc/stb/tsmux/ci%d_input_choices", slot);
 	f = fopen(buf, "r");
