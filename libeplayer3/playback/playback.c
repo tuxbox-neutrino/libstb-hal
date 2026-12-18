@@ -395,6 +395,19 @@ static int PlaybackPause(Context_t *context)
 	return ret;
 }
 
+/* The seek of an audio switch made in pause, which the playback refused:
+ * done when playback goes on from the pause (apply != 0), dropped when a
+ * rewind starts (apply == 0). Returns 1 if it sent a clear of the
+ * output, by the seek or in its place. See
+ * container_ffmpeg_pending_audio_switch(). */
+static int32_t PlaybackPendingAudioSwitch(Context_t *context, int32_t apply)
+{
+	if (!context->container || !context->container->selectedContainer ||
+		context->container->selectedContainer->Command(context, CONTAINER_PENDING_AUDIO_SWITCH, &apply) != 0)
+		return 0;
+	return apply;
+}
+
 static int32_t PlaybackContinue(Context_t *context)
 {
 	int32_t ret = cERR_PLAYBACK_NO_ERROR;
@@ -588,6 +601,10 @@ static int PlaybackFastBackward(Context_t *context, int *speed)
 			return cERR_PLAYBACK_ERROR;
 		}
 
+		/* speed 0 from a pause goes on as a continue does */
+		int32_t fromPause = context->playback->isPaused && !context->playback->BackWard &&
+			!context->playback->SlowMotion;
+
 		PlaybackContinue(context);
 
 		if (*speed == 0)
@@ -613,7 +630,12 @@ static int PlaybackFastBackward(Context_t *context, int *speed)
 			playback_printf(1, "Speed: %d, Backward: %d\n", context->playback->Speed, context->playback->BackWard);
 		}
 
-		context->output->Command(context, OUTPUT_CLEAR, NULL);
+		/* the seek of an audio switch made in pause: dropped by a rewind;
+		 * when speed 0 ends the pause, made as after a continue, from the
+		 * position read once the decoders run again, and its clear of the
+		 * output stands in for this one */
+		if (!PlaybackPendingAudioSwitch(context, *speed == 0 && fromPause))
+			context->output->Command(context, OUTPUT_CLEAR, NULL);
 	}
 	else
 	{
@@ -953,7 +975,12 @@ static int32_t Command(Context_t *context, PlaybackCmd_t command, void *argument
 		}
 		case PLAYBACK_CONTINUE:
 		{
+			/* goes on from a pause, not from a trick mode */
+			int32_t fromPause = context->playback->isPaused && !context->playback->isForwarding &&
+				!context->playback->BackWard && !context->playback->SlowMotion;
 			ret = PlaybackContinue(context);
+			if (ret == 0)
+				PlaybackPendingAudioSwitch(context, fromPause);
 			break;
 		}
 		case PLAYBACK_TERM:

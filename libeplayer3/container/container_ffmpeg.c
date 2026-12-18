@@ -192,6 +192,11 @@ static void request_seek_seconds(int64_t target)
 
 static int32_t seek_target_flag = 0;
 
+/* An audio switch on an HLS/DASH stream made in pause, where the playback
+ * refuses to seek: set by the switch, taken when playback goes on or a
+ * rewind starts (see container_ffmpeg_pending_audio_switch()). */
+static int32_t switchAudioPending = 0;
+
 static int32_t mutexInitialized = 0;
 
 /* ***************************** */
@@ -5218,6 +5223,8 @@ static int32_t container_ffmpeg_play(Context_t *context)
 
 		/* set before the thread runs, it clears the flag as its last step */
 		hasPlayThreadStarted = 1;
+		/* none pending from an earlier playback */
+		__atomic_store_n(&switchAudioPending, 0, __ATOMIC_SEQ_CST);
 		if ((error = pthread_create(&PlayThread, &attr, (void *)&FFMPEGThread, context)) != 0)
 		{
 			ffmpeg_printf(10, "Error creating thread, error:%d:%s\n", error, strerror(error));
@@ -5570,7 +5577,64 @@ static int32_t container_ffmpeg_switch_audio(Context_t *context, int32_t *arg __
 	 * twice short. Other demuxers resume at the keyframe at or before the
 	 * target. */
 	int64_t sec = adaptive ? -1 : -3;
-	context->playback->Command(context, PLAYBACK_SEEK, (void *)&sec);
+	if (context->playback->Command(context, PLAYBACK_SEEK, (void *)&sec) != 0 && adaptive &&
+		context->playback->isHttp && context->playback->isPlaying && context->playback->isPaused)
+	{
+		/* In pause the playback refuses to seek. Without the seek the new
+		 * audio is heard only after everything buffered before it, and not
+		 * at all if that is the rest of the stream: seek once playback goes
+		 * on. Not for files, local playlists included, which can be started
+		 * in pause and jump to their start position as playback begins;
+		 * not in the trick modes, whose end clears the output anyway. */
+		ffmpeg_printf(1, "switch audio to track %d: seek once playback goes on\n", *arg);
+		__atomic_store_n(&switchAudioPending, 1, __ATOMIC_SEQ_CST);
+	}
+	return cERR_CONTAINER_FFMPEG_NO_ERROR;
+}
+
+/* The seek of an audio switch made in pause (see above). The playback calls
+ * this when it goes on, with *apply set if it goes on from a pause, and when
+ * a rewind starts, with *apply clear. It does so in the thread that asked
+ * for it: a seek asked for after that, such as a jump right after the
+ * continue, comes later and wins. On return *apply is set if a clear of
+ * the output was sent, by the seek or in its place, so that the caller
+ * sends no second one. */
+static int32_t container_ffmpeg_pending_audio_switch(Context_t *context, int32_t *apply)
+{
+	int32_t goOn = apply && *apply;
+
+	if (apply)
+		*apply = 0;
+	if (!__atomic_exchange_n(&switchAudioPending, 0, __ATOMIC_SEQ_CST))
+		return cERR_CONTAINER_FFMPEG_NO_ERROR;
+
+	/* dropped by a rewind, whose end clears the output and whose position
+	 * the seek would undo, and when playback goes on from a trick mode; and
+	 * by a seek queued before the pause, which takes the new track to its
+	 * target */
+	if (!goOn || do_seek_target_seconds || do_seek_target_bytes)
+	{
+		ffmpeg_printf(10, "audio switch made in pause: dropped\n");
+		return cERR_CONTAINER_FFMPEG_NO_ERROR;
+	}
+
+	int32_t ret = 0;
+	if (hlsActive)
+	{
+		/* past a discontinuity a seek stalls playback: clear the output,
+		 * as the switch does there */
+		context->output->Command(context, OUTPUT_CLEAR, NULL);
+		*apply = 1;
+	}
+	else
+	{
+		/* the step back of the switch on HLS/DASH, from the position where
+		 * playback goes on; a seek the playback takes clears the output */
+		int64_t sec = -1;
+		ret = context->playback->Command(context, PLAYBACK_SEEK, (void *)&sec);
+		*apply = ret == 0;
+	}
+	ffmpeg_printf(10, "audio switch made in pause: %s, ret %d\n", hlsActive ? "output cleared" : "seek -1 sec", ret);
 	return cERR_CONTAINER_FFMPEG_NO_ERROR;
 }
 
@@ -5901,6 +5965,11 @@ static int32_t Command(Context_t *context, ContainerCmd_t command, void *argumen
 		case CONTAINER_GET_AVFCONTEXT:
 		{
 			ret = container_ffmpeg_av_context(context, (AVFormatContext *)argument);
+			break;
+		}
+		case CONTAINER_PENDING_AUDIO_SWITCH:
+		{
+			ret = container_ffmpeg_pending_audio_switch(context, (int32_t *)argument);
 			break;
 		}
 		default:
