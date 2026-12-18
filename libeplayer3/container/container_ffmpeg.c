@@ -1330,9 +1330,10 @@ static int64_t calcPts(uint32_t avContextIdx, AVStream *stream, int64_t pts)
  * decoder and the offset onto one continuous output timeline. */
 
 /* Note the playlist of the streams the input brought since the last
- * call, before updateTracksLocked() changes their ids. An id that is not
- * below 0x2000 was moved out of the way of another stream by the demuxer
- * and names no playlist. */
+ * call. The HLS demuxer gives a stream the index of its playlist as id,
+ * and the player leaves that id alone: the track ids it hands out are
+ * kept apart (stream_track_id). An id of 0x2000 or above names no
+ * playlist. */
 static void hlsNotePlaylists(uint32_t cAVIdx)
 {
 	AVFormatContext *avContext = avContextTab[cAVIdx];
