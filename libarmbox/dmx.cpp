@@ -625,8 +625,12 @@ void cDemux::removePid(unsigned short Pid)
 		if ((*i).pid == Pid)
 		{
 			hal_debug("removePid: removing demux fd %d pid 0x%04x\n", fd, Pid);
-			if (ioctl(fd, DMX_REMOVE_PID, Pid) < 0)
+			if (ioctl(fd, DMX_REMOVE_PID, &Pid) < 0)
+			{
+				/* the filter still passes the PID, so the list keeps it */
 				hal_info("%s: (DMX_REMOVE_PID, 0x%04hx): %m\n", __func__, Pid);
+				return;
+			}
 			pesfds.erase(i);
 			return; /* TODO: what if the same PID is there multiple times */
 		}
