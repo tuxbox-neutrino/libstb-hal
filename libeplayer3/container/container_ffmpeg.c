@@ -171,6 +171,25 @@ static int64_t seek_target_seconds = 0;
 static int8_t do_seek_target_seconds = 0;
 static int64_t prev_seek_time_sec = -1;
 
+/* Held where seek_target_seconds, do_seek_target_seconds and seekRequests
+ * (the count of the seeks in seconds asked for) are set, and where the
+ * read thread takes all three for a seek. After the seek the read thread
+ * sets the flag under it to whether the count moved, so a seek asked for
+ * in between stays set and is carried out next. Elsewhere the flag is
+ * only tested. */
+static pthread_mutex_t seekMutex = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t seekRequests = 0;
+
+/* ask for a seek to target (AV_TIME_BASE units) */
+static void request_seek_seconds(int64_t target)
+{
+	pthread_mutex_lock(&seekMutex);
+	seek_target_seconds = target;
+	seekRequests++;
+	__atomic_store_n(&do_seek_target_seconds, 1, __ATOMIC_SEQ_CST);
+	pthread_mutex_unlock(&seekMutex);
+}
+
 static int32_t seek_target_flag = 0;
 
 static int32_t mutexInitialized = 0;
@@ -2448,10 +2467,10 @@ static void FFMPEGThread(Context_t *context)
 			{
 				int64_t currPts = -1;
 				context->playback->Command(context, PLAYBACK_PTS, &currPts);
-				seek_target_seconds = ((double)currPts / 90000.0 + context->playback->Speed) * AV_TIME_BASE;
-				if (seek_target_seconds < 0)
-					seek_target_seconds = AV_TIME_BASE;
-				do_seek_target_seconds = 1;
+				int64_t target = ((double)currPts / 90000.0 + context->playback->Speed) * AV_TIME_BASE;
+				if (target < 0)
+					target = AV_TIME_BASE;
+				request_seek_seconds(target);
 			}
 			showtime = av_gettime() + 300000;   //jump back every 300ms
 		}
@@ -2464,10 +2483,15 @@ static void FFMPEGThread(Context_t *context)
 		{
 			int res = -1;
 			int seeked = 0;
+			pthread_mutex_lock(&seekMutex);
+			int8_t seekSeconds = do_seek_target_seconds;
+			int64_t target = seek_target_seconds;
+			uint32_t requests = seekRequests;
+			pthread_mutex_unlock(&seekMutex);
 			isWaitingForFinish = 0;
-			if (do_seek_target_seconds)
+			if (seekSeconds)
 			{
-				ffmpeg_printf(10, "seek_target_seconds[%" PRId64 "]\n", seek_target_seconds);
+				ffmpeg_printf(10, "seek_target_seconds[%" PRId64 "]\n", target);
 				uint32_t i = 0;
 				for (; i < IPTV_AV_CONTEXT_MAX_NUM; i += 1)
 				{
@@ -2476,13 +2500,13 @@ static void FFMPEGThread(Context_t *context)
 					{
 						if (i == 1)
 						{
-							prev_seek_time_sec = seek_target_seconds;
+							prev_seek_time_sec = target;
 						}
 						if (avContextTab[i]->start_time != AV_NOPTS_VALUE)
 						{
-							seek_target_seconds += avContextTab[i]->start_time;
+							target += avContextTab[i]->start_time;
 						}
-						res = avformat_seek_file(avContextTab[i], -1, INT64_MIN, seek_target_seconds, INT64_MAX, 0);
+						res = avformat_seek_file(avContextTab[i], -1, INT64_MIN, target, INT64_MAX, 0);
 						if (res >= 0)
 						{
 							seeked = 1;
@@ -2504,8 +2528,12 @@ static void FFMPEGThread(Context_t *context)
 					seeked = 1;
 				}
 			}
-			do_seek_target_seconds = 0;
-			do_seek_target_bytes = 0;
+			/* a seek asked for while this one was carried out stays set */
+			pthread_mutex_lock(&seekMutex);
+			int8_t again = seekRequests != requests;
+			__atomic_store_n(&do_seek_target_seconds, again, __ATOMIC_SEQ_CST);
+			__atomic_store_n(&do_seek_target_bytes, 0, __ATOMIC_SEQ_CST);
+			pthread_mutex_unlock(&seekMutex);
 
 			restart_audio_resampling = 1;
 			audio_pts_dejitter_reset(&audioPtsDejitter);
@@ -2543,6 +2571,14 @@ static void FFMPEGThread(Context_t *context)
 #ifdef HAVE_FLV2MPEG4_CONVERTER
 			flv2mpeg4_context_reset(&flv2mpeg4_context);
 #endif
+			if (again)
+			{
+				/* nothing is read at the place this seek went to: the
+				 * seek asked for meanwhile comes first */
+				ffmpeg_printf(10, "seek asked for meanwhile: carried out next\n");
+				releaseMutex(__FILE__, __FUNCTION__, __LINE__);
+				continue;
+			}
 		}
 
 		int ffmpegStatus = 0;
@@ -2604,11 +2640,17 @@ static void FFMPEGThread(Context_t *context)
 			}
 			readStallActiveMs = 0;
 			getMutex(__FILE__, __FUNCTION__, __LINE__);
-			/* a jump while reading (PlaybackSeek, a new stamp): the packet
-			 * is from before it; written after the output's clear, it
-			 * was the first audio there (unbuffered output, which has no
-			 * stamp check of its own) */
-			if (ffmpegStatus == 0 && (context->playback->isSeeking || readStamp != context->playback->stamp))
+			/* a jump the packet predates: one made while reading
+			 * (PlaybackSeek, a new stamp), or a seek asked for and not
+			 * carried out yet, also one asked for before the read, such
+			 * as while the decoders were flushed for the last seek. The
+			 * packet is from the position before it; written after the
+			 * output's clear, it was the first packet there, audio or
+			 * video (unbuffered output, which has no stamp check of its
+			 * own) */
+			if (ffmpegStatus == 0 && (context->playback->isSeeking || readStamp != context->playback->stamp ||
+				__atomic_load_n(&do_seek_target_seconds, __ATOMIC_SEQ_CST) ||
+				__atomic_load_n(&do_seek_target_bytes, __ATOMIC_SEQ_CST)))
 			{
 				wrapped_packet_unref(&packet);
 				releaseMutex(__FILE__, __FUNCTION__, __LINE__);
@@ -3418,8 +3460,7 @@ static void FFMPEGThread(Context_t *context)
 					int64_t tmpLength = 0;
 					if (container_ffmpeg_get_length(context, &tmpLength) == 0 && tmpLength > 0 && get_play_pts() > 0)
 					{
-						seek_target_seconds = 0;
-						do_seek_target_seconds = 1;
+						request_seek_seconds(0);
 						bEndProcess = 0;
 						context->output->Command(context, OUTPUT_CLEAR, NULL);
 						context->output->Command(context, OUTPUT_PLAY, NULL);
@@ -3464,8 +3505,10 @@ static void FFMPEGThread(Context_t *context)
 	hls_timeline_free(hlsTimeline);
 
 	context->playback->isPlaying = 0;
+	pthread_mutex_lock(&seekMutex);
 	seek_target_seconds = 0;
-	do_seek_target_seconds = 0;
+	__atomic_store_n(&do_seek_target_seconds, 0, __ATOMIC_SEQ_CST);
+	pthread_mutex_unlock(&seekMutex);
 	PlaybackDieNow(1);
 
 	if (context && context->playback)
@@ -5397,8 +5440,7 @@ static int32_t container_ffmpeg_seek(Context_t *context, int64_t sec, uint8_t ab
 
 	ffmpeg_printf(10, "iformat->flags 0x%08x\n", avContextTab[0]->iformat->flags);
 
-	seek_target_seconds = sec;
-	do_seek_target_seconds = 1;
+	request_seek_seconds(sec);
 
 	return cERR_CONTAINER_FFMPEG_NO_ERROR;
 }
