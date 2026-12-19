@@ -5445,8 +5445,6 @@ static int32_t container_ffmpeg_seek(Context_t *context, int64_t sec, uint8_t ab
 		return cERR_CONTAINER_FFMPEG_NO_ERROR;
 	}
 
-	ffmpeg_printf(10, "iformat->flags 0x%08x\n", avContextTab[0]->iformat->flags);
-
 	request_seek_seconds(sec);
 
 	return cERR_CONTAINER_FFMPEG_NO_ERROR;
