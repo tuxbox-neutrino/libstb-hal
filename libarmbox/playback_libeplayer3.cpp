@@ -906,6 +906,20 @@ bool cPlayback::IsPlaying()
 	return false;
 }
 
+bool cPlayback::HasVideo()
+{
+	if (!player || !player->playback || !player->playback->isPlaying || !player->manager || !player->manager->video)
+		return false;
+	int id = -1;
+	player->manager->video->Command(player, MANAGER_GET, &id);
+	return id >= 0;
+}
+
+void cPlayback::SetPcmTap(PcmTap tap)
+{
+	eplayer3_pcm_tap = tap;
+}
+
 uint64_t cPlayback::GetReadCount()
 {
 	if (player && player->playback)

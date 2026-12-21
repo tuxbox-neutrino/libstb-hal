@@ -1,6 +1,7 @@
 #ifndef __PLAYBACK_LIBEPLAYER3_H__
 #define __PLAYBACK_LIBEPLAYER3_H__
 
+#include <stdint.h>
 #include <string>
 #include <vector>
 #include <OpenThreads/Mutex>
@@ -65,6 +66,13 @@ class cPlayback
 		void RequestAbort(void);
 		bool IsPlaying(void);
 		uint64_t GetReadCount(void);
+		/** a video track plays; false: sound alone */
+		bool HasVideo(void);
+		/** the decoded PCM of a playback without video (libeplayer3's
+		 *  eplayer3_pcm_tap): interleaved S16, pts in 90 kHz; NULL: off.
+		 *  Called on the player's threads. */
+		typedef void (*PcmTap)(const uint8_t *data, uint32_t len, int64_t pts, int rate, int channels);
+		static void SetPcmTap(PcmTap tap);
 		bool GetLastOpenError(int &code, std::string &message);
 		void SetOpenTimeout(unsigned int ms);
 
