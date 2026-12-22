@@ -601,7 +601,11 @@ bool cDemux::addPid(unsigned short Pid)
 		hal_info("%s pes_type %s not implemented yet! pid=%hx\n", __FUNCTION__, DMX_T[dmx_type], Pid);
 		return false;
 	}
-	_open(this, num, fd, P->last_source, dmx_type, buffersize);
+	/* A PID joins the filter that runs, on the device that one was opened
+	 * on. The unit can have another source by then, set for another user of
+	 * it; the device of that source would carry this PID alone. */
+	if (fd < 0)
+		_open(this, num, fd, P->last_source, dmx_type, buffersize);
 	if (fd == -1)
 		hal_info("%s bucketfd not yet opened? pid=%hx\n", __FUNCTION__, Pid);
 	pfd.fd = fd; /* dummy */
