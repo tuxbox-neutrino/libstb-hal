@@ -106,6 +106,7 @@ class cDemux
 		void *getChannel();
 		DMX_CHANNEL_TYPE getChannelType(void) { return dmx_type; };
 		bool addPid(unsigned short pid);
+		void removePid(unsigned short Pid); /* a PID addPid() has added */
 		void getSTC(int64_t *STC);
 		int getUnit(void);
 		static bool SetSource(int unit, int source);
@@ -114,7 +115,6 @@ class cDemux
 		cDemux(int num = 0);
 		~cDemux();
 	private:
-		void removePid(unsigned short Pid); /* needed by cRecord class */
 		int num;
 		int fd;
 		int buffersize;
