@@ -677,6 +677,38 @@ bool cDemux::SetSource(int unit, int source)
 	return true;
 }
 
+/* A driver may tie a demux to the frontend that is there when its source is
+ * set, and take the same source again for no change. Once that frontend is gone
+ * and another one has its number, as with a virtual tuner whose program was
+ * started anew, the demux delivers nothing any more. So its source is set to
+ * none of the frontends first, and then back. */
+bool cDemux::RenewSource(int source)
+{
+	if (source < 0 || source >= NUM_DEMUXDEV)
+	{
+		hal_info_c("%s: source %d out of range, NUM_DEMUXDEV %d\n", __func__, source, NUM_DEMUXDEV);
+		return false;
+	}
+	int dfd = open(devname(0, source).c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
+	if (dfd < 0)
+	{
+		hal_info_c("%s: %s: %m\n", __func__, devname(0, source).c_str());
+		return false;
+	}
+	int none = DMX_SOURCE_DVR0;
+	int n = DMX_SOURCE_FRONT0 + source;
+	bool away = ioctl(dfd, DMX_SET_SOURCE, &none) == 0;
+	if (!away)
+		hal_info_c("%s: %s to source %d: %m\n", __func__, devname(0, source).c_str(), none);
+	bool back = ioctl(dfd, DMX_SET_SOURCE, &n) == 0;
+	if (!back)
+		hal_info_c("%s: %s to source %d: %m\n", __func__, devname(0, source).c_str(), n);
+	/* where that failed, the next one to open the device tries again */
+	init[source] = back;
+	close(dfd);
+	return away && back;
+}
+
 int cDemux::GetSource(int unit)
 {
 	if (unit >= NUM_DEMUX || unit < 0)

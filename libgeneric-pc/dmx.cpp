@@ -532,6 +532,12 @@ bool cDemux::SetSource(int unit, int source)
 	return true;
 }
 
+bool cDemux::RenewSource(int source)
+{
+	hal_info_c("%s(%d): not implemented yet\n", __func__, source);
+	return true;
+}
+
 int cDemux::GetSource(int unit)
 {
 	hal_info_c("%s(%d): not implemented yet\n", __func__, unit);
