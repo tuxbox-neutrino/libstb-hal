@@ -738,8 +738,19 @@ bool cCA::SendCAPMT(u64 tpid, u8 source, u8 camask, const unsigned char *cabuf, 
 
 		else if ((*It)->TP != TP || !sid_found || (*It)->source != source)
 		{
+			bool same_tp = (*It)->TP == TP && (*It)->source == source;
+			/* The slot still holds a service of this transponder, which a
+			   recording, a stream or the PiP may need. That is no proof:
+			   the id of a recording that has ended can still stand here. */
+			bool in_use = false;
 			for (int j = 0; j < CI_MAX_MULTI; j++)
+			{
+				if (same_tp && (*It)->SID[j])
+					in_use = true;
 				(*It)->SID[j] = 0;
+			}
+			if (!same_tp)
+				(*It)->firstCapmt = true;
 			(*It)->SID[0] = SID;
 			(*It)->ci_use_count = 1;
 			(*It)->TP = TP;
@@ -754,8 +765,9 @@ bool cCA::SendCAPMT(u64 tpid, u8 source, u8 camask, const unsigned char *cabuf, 
 			/* The caller counts the channels of all tuners and asks for
 			   an add as soon as something records. The module then keeps
 			   the service it had and leaves the new one scrambled: this
-			   one replaces it. */
-			(*It)->pmtdata[capmtListPos(cabuf)] = 0x03; // CAPMT_ONLY
+			   one replaces it, unless that one may still be needed. */
+			if (!in_use || (*It)->firstCapmt)
+				(*It)->pmtdata[capmtListPos(cabuf)] = 0x03; // CAPMT_ONLY
 			(*It)->newCapmt = true;
 		}
 
@@ -1637,6 +1649,7 @@ FROM_FIRST:
 		{
 			SendCaPMT(slot);
 			slot->newCapmt = false;
+			slot->firstCapmt = false;
 			if (slot->ccmgr_ready && slot->hasCCManager && slot->scrambled && !slot->SidBlackListed)
 				slot->ccmgrSession->resendKey(slot);
 		}

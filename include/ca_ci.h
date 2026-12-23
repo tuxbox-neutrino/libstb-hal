@@ -233,6 +233,7 @@ typedef struct
 
 	bool newPids;
 	bool newCapmt;
+	bool firstCapmt;	/* transponder or tuner changed, the module was told nothing since */
 	bool multi;
 	bool recordUse[CI_MAX_MULTI];
 	bool liveUse[CI_MAX_MULTI];
