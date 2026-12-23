@@ -639,6 +639,14 @@ SlotIt cCA::FindFreeSlot(u64 TP, u8 source, u16 SID, ca_map_t camap, u8 scramble
 	return it;
 }
 
+/* where ca_pmt_list_management is: behind the tag and the length field */
+static int capmtListPos(const unsigned char *cabuf)
+{
+	if (!(cabuf[3] & 0x80))
+		return 4;
+	return 4 + (cabuf[3] & 0x7F);
+}
+
 /* erstmal den capmt wie er von Neutrino kommt in den Slot puffern */
 bool cCA::SendCAPMT(u64 tpid, u8 source, u8 camask, const unsigned char *cabuf, u32 calen, const unsigned char * /*rawpmt*/, u32 /*rawlen*/, enum CA_SLOT_TYPE /*SlotType*/, unsigned char scrambled, ca_map_t cm, int mode, bool enabled)
 {
@@ -718,20 +726,13 @@ bool cCA::SendCAPMT(u64 tpid, u8 source, u8 camask, const unsigned char *cabuf, 
 
 		if ((*It)->multi && (*It)->TP == TP && (*It)->source == source && !sid_found && (*It)->ci_use_count < CI_MAX_MULTI)
 		{
-			int pos = 3;
-
 			(*It)->SID[(*It)->ci_use_count] = SID;
 			(*It)->ci_use_count++;
-
-			if (!(cabuf[pos] & 0x80))
-				pos += 1;
-			else
-				pos += ((cabuf[pos] & 0x7F) + 1);
 
 			(*It)->pmtlen = calen;
 			for (i = 0; i < calen; i++)
 				(*It)->pmtdata[i] = cabuf[i];
-			(*It)->pmtdata[pos] = 0x04; // CAPMT_ADD
+			(*It)->pmtdata[capmtListPos(cabuf)] = 0x04; // CAPMT_ADD
 			(*It)->newCapmt = true;
 		}
 
@@ -750,6 +751,11 @@ bool cCA::SendCAPMT(u64 tpid, u8 source, u8 camask, const unsigned char *cabuf, 
 			(*It)->pmtlen = calen;
 			for (i = 0; i < calen; i++)
 				(*It)->pmtdata[i] = cabuf[i];
+			/* The caller counts the channels of all tuners and asks for
+			   an add as soon as something records. The module then keeps
+			   the service it had and leaves the new one scrambled: this
+			   one replaces it. */
+			(*It)->pmtdata[capmtListPos(cabuf)] = 0x03; // CAPMT_ONLY
 			(*It)->newCapmt = true;
 		}
 
