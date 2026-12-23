@@ -1035,6 +1035,40 @@ static std::string getTunerLetter(int number)
 	return std::string(1, char(65 + number));
 }
 
+static bool muxValueStarts(const char *name, int number, const char *tail, const char *with)
+{
+	char buf[64];
+	char value[16] = "";
+
+	snprintf(buf, sizeof(buf), "/proc/stb/tsmux/%s%d%s", name, number, tail);
+	FILE *f = fopen(buf, "r");
+	if (!f)
+		return false;
+	if (!fgets(value, sizeof(value), f))
+		value[0] = 0;
+	fclose(f);
+	return strncmp(value, with, strlen(with)) == 0;
+}
+
+/* The input of a tuner that is gone (a vtuner whose program was killed) while
+   it or a module still points to the other: writing to it is an oops in the
+   hd51 driver. Both are written anew when a module is next used on that
+   frontend, once a tuner is there again. */
+static bool orphanedInput(int number)
+{
+	char buf[64];
+
+	snprintf(buf, sizeof(buf), "/dev/dvb/adapter0/frontend%d", number);
+	if (access(buf, F_OK) == 0)
+		return false;
+	if (muxValueStarts("input", number, "", "CI"))
+		return true;
+	for (int i = 0; i < 4; i++)
+		if (muxValueStarts("ci", i, "_input", "VTUNER"))
+			return true;
+	return false;
+}
+
 void cCA::setInputs()
 {
 	char input[64];
@@ -1058,6 +1092,11 @@ void cCA::setInputs()
 			continue;
 			//break;
 		}
+		if (orphanedInput(number))
+		{
+			printf("input%d: its tuner is gone, not touched\n", number);
+			continue;
+		}
 		snprintf(input, 64, "/proc/stb/tsmux/input%d", number);
 		fd = fopen(input, "wb");
 		if (fd)
@@ -1077,6 +1116,8 @@ void cCA::setInputSource(eDVBCISlot *slot, bool ci)
 {
 	char buf[64];
 	printf("%s set input%d to %s%d\n", FILENAME, slot->source, ci ? "ci" : "tuner", ci ? slot->slot : slot->source);
+	if (orphanedInput(slot->source))
+		return;
 	snprintf(buf, 64, "/proc/stb/tsmux/input%d", slot->source);
 	FILE *input = fopen(buf, "wb");
 
