@@ -406,6 +406,7 @@ GstBusSyncReply Gst_bus_call(GstBus *bus, GstMessage *msg, gpointer user_data)
 				processMpegTsSection(section);
 				gst_mpegts_section_unref(section);
 			}
+			break;
 		}
 		case GST_MESSAGE_STATE_CHANGED:
 		{
