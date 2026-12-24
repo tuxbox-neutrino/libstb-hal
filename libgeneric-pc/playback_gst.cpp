@@ -247,8 +247,13 @@ GstBusSyncReply Gst_bus_call(GstBus *bus, GstMessage *msg, gpointer user_data)
 	GstObject *source;
 	source = GST_MESSAGE_SRC(msg);
 
+	// GST_BUS_DROP leaves the message to this handler. A message holds its sender,
+	// so one from the playbin that is not released keeps the whole pipeline.
 	if (!GST_IS_OBJECT(source))
+	{
+		gst_message_unref(msg);
 		return GST_BUS_DROP;
+	}
 
 	switch (GST_MESSAGE_TYPE(msg))
 	{
@@ -492,6 +497,7 @@ GstBusSyncReply Gst_bus_call(GstBus *bus, GstMessage *msg, gpointer user_data)
 			break;
 	}
 
+	gst_message_unref(msg);
 	return GST_BUS_DROP;
 }
 
