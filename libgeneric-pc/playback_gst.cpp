@@ -547,11 +547,9 @@ cPlayback::~cPlayback()
 	}
 	pthread_mutex_unlock(&mutex_tag_ist);
 	pthread_mutex_destroy(&mutex_tag_ist);
+	// Shuts GStreamer down as well when hal_gst_global_shutdown() has asked
+	// for it and this was the last player.
 	gstRuntimeRelease();
-	// Note: gst_deinit() intentionally omitted. It tears down all global
-	// GStreamer state and is unsafe when called from a signal handler or
-	// when other threads may still reference GStreamer objects. The OS
-	// reclaims all resources on process exit anyway.
 }
 
 //Used by Fileplay
