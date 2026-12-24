@@ -1029,8 +1029,9 @@ void cCA::extractPids(eDVBCISlot *slot, const std::vector<unsigned char> &capmt)
 enum { NIM_UNKNOWN = -3, NIM_NONE = -2, NIM_OF_BOX = -1 };
 
 /*
- * The number of the vtuner device that feeds a frontend: neutrino's tuner
- * sharing calls its socket "remote tuner <n>". NIM_OF_BOX if the frontend
+ * The number of the vtuner device that feeds a frontend. The name of its
+ * socket ends with it: "remote tuner <n>" by neutrino's tuner sharing,
+ * "SAT>IP <system> VTUNER<n>" by satipclient. NIM_OF_BOX if the frontend
  * belongs to a socket with another name, NIM_NONE if to none of them or to
  * one that is called a VTUNER without a number we know. Where the driver
  * does not tell the frontend of a socket, the socket has its own number;
@@ -1066,7 +1067,7 @@ static int vtunerNumber(int frontend)
 			continue;
 		}
 		int v;
-		if (sscanf(line, " Name: remote tuner %d", &v) == 1)
+		if (sscanf(line, " Name: remote tuner %d", &v) == 1 || sscanf(line, " Name: SAT>IP %*s VTUNER%d", &v) == 1)
 			vtuner = v;
 		else if (strstr(line, "Name:") && strstr(line, "VTUNER"))
 			unnumbered = true;
