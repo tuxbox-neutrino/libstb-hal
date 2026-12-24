@@ -1234,13 +1234,23 @@ void cPlayback::GetMetadata(std::vector<std::string> &keys, std::vector<std::str
 			else if (GST_VALUE_HOLDS_DATE_TIME(val))
 			{
 				GstDateTime *dt = (GstDateTime *) g_value_get_boxed(val);
-				keys.push_back(name);
-				values.push_back(gst_date_time_to_iso8601_string(dt));
+				gchar *text = gst_date_time_to_iso8601_string(dt);
+				if (text)
+				{
+					keys.push_back(name);
+					values.push_back(text);
+					g_free(text);
+				}
 			}
 			else if (G_VALUE_HOLDS(val, G_TYPE_DATE))
 			{
-				keys.push_back(name);
-				values.push_back(gst_value_serialize(val));
+				gchar *text = gst_value_serialize(val);
+				if (text)
+				{
+					keys.push_back(name);
+					values.push_back(text);
+					g_free(text);
+				}
 			}
 
 		}
