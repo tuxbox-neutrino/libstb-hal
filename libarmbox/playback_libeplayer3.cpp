@@ -299,6 +299,11 @@ bool cPlayback::Start(char *filename, int vpid, int vtype, int apid, int ac3, in
 
 			if (ret && !isHTTP)
 				playing = ret = (player->playback->Command(player, PLAYBACK_PAUSE, NULL) == 0);
+
+			/* a film must not run beside a still picture, a music file
+			 * keeps the one shown before */
+			if (ret && HasVideo())
+				videoDecoder->CloseStill();
 		}
 	}
 	return ret;
