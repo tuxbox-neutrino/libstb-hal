@@ -588,6 +588,20 @@ cVideo::cVideo(int, void *, void *, unsigned int unit)
 #if 0
 	setAVInput(ENCODER);
 #endif
+#if BOXMODEL_HISILICON
+	/* As long as nobody has written videomode since the box started, the
+	 * driver changes the HDMI output by itself to suit the frame rate of the
+	 * source, and the output is off for half a second each time.
+	 * SetVideoSystem() does not write a mode that is already set, and its
+	 * callers may not even call it then, so write the current one back
+	 * here. */
+	if (unit == 0)
+	{
+		char mode[32];
+		if (proc_get("/proc/stb/video/videomode", mode, sizeof(mode)) > 0)
+			proc_put("/proc/stb/video/videomode", mode, strlen(mode));
+	}
+#endif
 }
 
 cVideo::~cVideo(void)
